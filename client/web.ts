@@ -12,6 +12,8 @@ export interface ElementLike {
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
   closest(selector: string): ElementLike | null;
+  querySelector(selector: string): ElementLike | null;
+  querySelectorAll(selector: string): ArrayLike<ElementLike>;
   appendChild(node: ElementLike): void;
   insertBefore(node: ElementLike, reference: ElementLike | null): void;
   remove(): void;
@@ -38,7 +40,16 @@ interface DocumentLike {
 }
 
 interface ObserverLike {
-  observe(target: ElementLike, options: { childList: boolean; subtree: boolean }): void;
+  observe(
+    target: ElementLike,
+    options: {
+      childList: boolean;
+      subtree: boolean;
+      characterData?: boolean;
+      attributes?: boolean;
+      attributeFilter?: string[];
+    },
+  ): void;
   disconnect(): void;
 }
 
@@ -53,7 +64,16 @@ export interface WebEnvironment {
 declare const document: DocumentLike;
 declare class MutationObserver {
   constructor(callback: () => void);
-  observe(target: ElementLike, options: { childList: boolean; subtree: boolean }): void;
+  observe(
+    target: ElementLike,
+    options: {
+      childList: boolean;
+      subtree: boolean;
+      characterData?: boolean;
+      attributes?: boolean;
+      attributeFilter?: string[];
+    },
+  ): void;
   disconnect(): void;
 }
 declare function requestAnimationFrame(callback: () => void): number;
@@ -63,7 +83,13 @@ declare function getComputedStyle(element: ElementLike): { backgroundColor: stri
 const CONTAINER_ID = "paseo-sidebar-project-filter";
 const STATUS_ID = "paseo-sidebar-project-filter-status";
 const PROJECT_LIST_SCROLL_ID = "sidebar-project-workspace-list-scroll";
+const STATUS_LIST_SCROLL_ID = "sidebar-status-list-scroll";
 const PROJECT_ROW_PREFIX = "sidebar-project-row-";
+const WORKSPACE_ROW_PREFIX = "sidebar-workspace-row-";
+const WORKSPACE_RENAME_INPUT_PREFIX = "sidebar-workspace-rename-input-";
+const STATUS_GROUP_ROWS_PREFIX = "sidebar-status-group-rows-";
+const STATUS_GROUP_SHOW_MORE_PREFIX = "sidebar-status-group-show-more-";
+const STATUS_GROUP_PREFIX = "sidebar-status-group-";
 
 function browserEnvironment(): WebEnvironment {
   return {
@@ -75,12 +101,12 @@ function browserEnvironment(): WebEnvironment {
   };
 }
 
-function projectGroups(doc: DocumentLike): Array<{ group: ElementLike; row: ElementLike }> {
+function projectGroups(scroll: ElementLike): Array<{ group: ElementLike; row: ElementLike }> {
   const seen = new Set<ElementLike>();
   const groups: Array<{ group: ElementLike; row: ElementLike }> = [];
 
   for (const row of Array.from(
-    doc.querySelectorAll(`[data-testid^="${PROJECT_ROW_PREFIX}"]`),
+    scroll.querySelectorAll(`[data-testid^="${PROJECT_ROW_PREFIX}"]`),
   )) {
     const group = row.closest('[role="group"]') ?? row.parentElement ?? row;
     if (seen.has(group)) continue;
@@ -88,6 +114,100 @@ function projectGroups(doc: DocumentLike): Array<{ group: ElementLike; row: Elem
     groups.push({ group, row });
   }
   return groups;
+}
+
+function workspaceRows(scroll: ElementLike): ElementLike[] {
+  return Array.from(
+    scroll.querySelectorAll(`[data-testid^="${WORKSPACE_ROW_PREFIX}"]`),
+  );
+}
+
+function workspaceProject(
+  row: ElementLike,
+  lastProjectByRow: WeakMap<ElementLike, string>,
+): string | null {
+  const project = row.querySelector('[data-testid="sidebar-workspace-project"]');
+  const projectName = project?.textContent?.trim() ?? "";
+  if (projectName) {
+    lastProjectByRow.set(row, projectName);
+    return projectName;
+  }
+
+  const title = row.querySelector('[data-testid^="sidebar-workspace-title-"]')?.textContent?.trim();
+  const label = row.getAttribute("aria-label")?.trim() ?? "";
+  if (!title || !label) return lastProjectByRow.get(row) ?? null;
+
+  const titleDelimiter = `, ${title}`;
+  let titleIndex = label.indexOf(titleDelimiter);
+  let longestProjectPrefix: string | null = null;
+  while (titleIndex >= 0) {
+    const afterTitle = label.slice(titleIndex + titleDelimiter.length);
+    if (!afterTitle || afterTitle.startsWith(", ")) {
+      const resolved = label.slice(0, titleIndex).trim();
+      if (resolved) longestProjectPrefix = resolved;
+    }
+    titleIndex = label.indexOf(titleDelimiter, titleIndex + 1);
+  }
+  // The accessible name is comma-joined, so a project name can itself contain the
+  // workspace title. Prefer the longest plausible project prefix in that ambiguity.
+  if (longestProjectPrefix) {
+    lastProjectByRow.set(row, longestProjectPrefix);
+    return longestProjectPrefix;
+  }
+  return lastProjectByRow.get(row) ?? null;
+}
+
+function workspaceIsBeingRenamed(row: ElementLike): boolean {
+  return row.querySelector(`[data-testid^="${WORKSPACE_RENAME_INPUT_PREFIX}"]`) !== null;
+}
+
+function statusGroups(
+  scroll: ElementLike,
+): Array<{ block: ElementLike; rows: ElementLike }> {
+  const groups: Array<{ block: ElementLike; rows: ElementLike }> = [];
+  for (const rows of Array.from(
+    scroll.querySelectorAll(`[data-testid^="${STATUS_GROUP_ROWS_PREFIX}"]`),
+  )) {
+    if (rows.parentElement) groups.push({ block: rows.parentElement, rows });
+  }
+  return groups;
+}
+
+function statusGroupHasRevealPath(rows: ElementLike): boolean {
+  return rows.querySelectorAll(
+    `[data-testid^="${STATUS_GROUP_SHOW_MORE_PREFIX}"]`,
+  ).length > 0;
+}
+
+function statusGroupIsCollapsed(block: ElementLike): boolean {
+  const headers = Array.from(
+    block.querySelectorAll(`[data-testid^="${STATUS_GROUP_PREFIX}"]`),
+  ).filter((element) => {
+    const testId = element.getAttribute("data-testid") ?? "";
+    return (
+      !testId.startsWith(STATUS_GROUP_ROWS_PREFIX) &&
+      !testId.startsWith(STATUS_GROUP_SHOW_MORE_PREFIX)
+    );
+  });
+  if (headers.some((header) => header.getAttribute("aria-expanded") === "false")) {
+    return true;
+  }
+  return false;
+}
+
+function activeList(doc: DocumentLike): {
+  mode: "project" | "status";
+  scroll: ElementLike;
+} | null {
+  const projectScroll = doc.querySelector(
+    `[data-testid="${PROJECT_LIST_SCROLL_ID}"]`,
+  );
+  if (projectScroll) return { mode: "project", scroll: projectScroll };
+
+  const statusScroll = doc.querySelector(
+    `[data-testid="${STATUS_LIST_SCROLL_ID}"]`,
+  );
+  return statusScroll ? { mode: "status", scroll: statusScroll } : null;
 }
 
 function projectValues(row: ElementLike): string[] {
@@ -128,10 +248,13 @@ export function startWebSidebarProjectFilter(
 ): () => void {
   const doc = env.document;
   const hidden = new Map<ElementLike, string>();
+  const lastProjectByRow = new WeakMap<ElementLike, string>();
   let query = "";
   let frame: number | null = null;
   let disposed = false;
   let listContainer: ElementLike | null = null;
+  let activeScroll: ElementLike | null = null;
+  let activeMode: "project" | "status" | null = null;
   let input: InputLike | null = null;
   let clearButton: ButtonLike | null = null;
   let status: ElementLike | null = null;
@@ -143,20 +266,62 @@ export function startWebSidebarProjectFilter(
 
   const apply = () => {
     if (disposed) return;
+    restore();
+    const hasQuery = hasProjectQuery(query);
+    const current = activeList(doc);
+    if (!current) {
+      if (status) status.style.display = "none";
+      return;
+    }
+    if (current.scroll !== activeScroll || current.mode !== activeMode) {
+      schedule();
+      return;
+    }
+
     let matches = 0;
-    for (const { group, row } of projectGroups(doc)) {
-      const visible = matchesProject(query, projectValues(row));
-      if (visible) {
-        matches++;
-        const display = hidden.get(group);
-        if (display !== undefined) {
-          group.style.display = display;
-          hidden.delete(group);
-        }
-      } else {
-        if (!hidden.has(group)) hidden.set(group, group.style.display);
-        group.style.display = "none";
+    const toHide = new Set<ElementLike>();
+    if (current.mode === "project") {
+      for (const { group, row } of projectGroups(current.scroll)) {
+        if (matchesProject(query, projectValues(row))) matches++;
+        else toHide.add(group);
       }
+    } else {
+      const rows = workspaceRows(current.scroll);
+      const matchingRows = new Set<ElementLike>();
+      for (const row of rows) {
+        const projectName = workspaceProject(row, lastProjectByRow);
+        if (
+          !hasQuery ||
+          (projectName !== null && matchesProject(query, [projectName])) ||
+          (projectName === null && workspaceIsBeingRenamed(row))
+        ) {
+          matches++;
+          matchingRows.add(row);
+        } else {
+          toHide.add(row);
+        }
+      }
+
+      for (const { block, rows: groupRows } of statusGroups(current.scroll)) {
+        const rowsInBlock = rows.filter((row) => {
+          let ancestor: ElementLike | null = row;
+          while (ancestor && ancestor !== groupRows) ancestor = ancestor.parentElement;
+          return ancestor === groupRows;
+        });
+        if (
+          rowsInBlock.length > 0 &&
+          rowsInBlock.every((row) => !matchingRows.has(row)) &&
+          !statusGroupHasRevealPath(groupRows) &&
+          !statusGroupIsCollapsed(block)
+        ) {
+          toHide.add(block);
+        }
+      }
+    }
+
+    for (const element of toHide) {
+      hidden.set(element, element.style.display ?? "");
+      element.style.display = "none";
     }
 
     if (input?.parentElement) {
@@ -168,16 +333,15 @@ export function startWebSidebarProjectFilter(
       if (status) status.style.color = foreground;
     }
     if (clearButton) clearButton.style.display = query ? "flex" : "none";
-    if (status) status.style.display = hasProjectQuery(query) && matches === 0 ? "block" : "none";
+    if (status) status.style.display = hasQuery && matches === 0 ? "block" : "none";
   };
 
   const sidebarObserver = env.createObserver(() => schedule());
 
   const mount = () => {
     if (disposed) return;
-    const projectListScroll = doc.querySelector(
-      `[data-testid="${PROJECT_LIST_SCROLL_ID}"]`,
-    );
+    const list = activeList(doc);
+    const projectListScroll = list?.scroll ?? null;
     const viewport = projectListScroll?.parentElement;
     const nextListContainer = viewport?.parentElement;
     if (!projectListScroll || !nextListContainer || !viewport) {
@@ -185,6 +349,8 @@ export function startWebSidebarProjectFilter(
       doc.querySelector(`#${STATUS_ID}`)?.remove();
       sidebarObserver.disconnect();
       listContainer = null;
+      activeScroll = null;
+      activeMode = null;
       input = null;
       clearButton = null;
       status = null;
@@ -192,10 +358,22 @@ export function startWebSidebarProjectFilter(
       return;
     }
 
-    if (listContainer !== nextListContainer) {
+    if (
+      listContainer !== nextListContainer ||
+      activeScroll !== projectListScroll ||
+      activeMode !== list?.mode
+    ) {
       sidebarObserver.disconnect();
       listContainer = nextListContainer;
-      sidebarObserver.observe(listContainer, { childList: true, subtree: true });
+      activeScroll = projectListScroll;
+      activeMode = list?.mode ?? null;
+      sidebarObserver.observe(projectListScroll, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["aria-label", "aria-expanded"],
+      });
     }
 
     const existing = doc.querySelector(`#${CONTAINER_ID}`);
@@ -312,19 +490,22 @@ export function startWebSidebarProjectFilter(
   };
 
   const bodyObserver = env.createObserver(() => {
-    const projectListScroll = doc.querySelector(
-      `[data-testid="${PROJECT_LIST_SCROLL_ID}"]`,
-    );
-    if (!projectListScroll) {
-      if (listContainer !== null) schedule();
-      return;
-    }
-
-    if (listContainer !== projectListScroll.parentElement?.parentElement) {
+    const list = activeList(doc);
+    const nextListContainer = list?.scroll.parentElement?.parentElement ?? null;
+    if (
+      (list?.scroll ?? null) !== activeScroll ||
+      (list?.mode ?? null) !== activeMode ||
+      nextListContainer !== listContainer
+    ) {
       schedule();
     }
   });
-  bodyObserver.observe(doc.body, { childList: true, subtree: true });
+  bodyObserver.observe(doc.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-testid"],
+  });
   mount();
   apply();
 
@@ -338,6 +519,8 @@ export function startWebSidebarProjectFilter(
     doc.querySelector(`#${CONTAINER_ID}`)?.remove();
     doc.querySelector(`#${STATUS_ID}`)?.remove();
     listContainer = null;
+    activeScroll = null;
+    activeMode = null;
     input = null;
     clearButton = null;
     status = null;
