@@ -87,6 +87,28 @@ function descendants(root) {
   return [root, ...root.children.flatMap(descendants)];
 }
 
+function createProjectList(document, name = "Payments") {
+  const navigation = document.createElement("nav");
+  const viewport = document.createElement("div");
+  const projectListScroll = document.createElement("div");
+  projectListScroll.setAttribute("data-testid", "sidebar-project-workspace-list-scroll");
+  const scrollContent = document.createElement("div");
+  projectListScroll.appendChild(scrollContent);
+  viewport.appendChild(projectListScroll);
+  navigation.appendChild(viewport);
+
+  const project = document.createElement("section");
+  project.setAttribute("role", "group");
+  project.setAttribute("aria-label", name);
+  project.style.display = "flex";
+  const projectRow = document.createElement("button");
+  projectRow.setAttribute("data-testid", `sidebar-project-row-/repos/${name.toLowerCase()}`);
+  project.appendChild(projectRow);
+  scrollContent.appendChild(project);
+
+  return { navigation, viewport, projectListScroll, project };
+}
+
 function createFixture() {
   const document = {};
   document.body = new FakeElement("body", document);
@@ -95,23 +117,16 @@ function createFixture() {
     descendants(document.body).filter((element) => matchesSelector(element, selector));
   document.querySelector = (selector) => document.querySelectorAll(selector)[0] ?? null;
 
-  const navigation = document.createElement("nav");
-  document.body.appendChild(navigation);
-
-  const project = document.createElement("section");
-  project.setAttribute("role", "group");
-  project.setAttribute("aria-label", "Payments");
-  project.style.display = "flex";
-  const projectRow = document.createElement("button");
-  projectRow.setAttribute("data-testid", "sidebar-project-row-/repos/payments");
-  project.appendChild(projectRow);
-  navigation.appendChild(project);
-
+  const titleBarActions = document.createElement("div");
+  document.body.appendChild(titleBarActions);
   const newWorkspaceRow = document.createElement("div");
   const newWorkspace = document.createElement("button");
   newWorkspace.setAttribute("data-testid", "sidebar-global-new-workspace");
   newWorkspaceRow.appendChild(newWorkspace);
-  navigation.appendChild(newWorkspaceRow);
+  titleBarActions.appendChild(newWorkspaceRow);
+
+  const projectList = createProjectList(document);
+  document.body.appendChild(projectList.navigation);
 
   const observers = [];
   let nextFrame = 1;
@@ -154,8 +169,8 @@ function createFixture() {
   return {
     document,
     env,
-    navigation,
-    project,
+    ...projectList,
+    titleBarActions,
     observers,
     frames,
     flushFrames() {
@@ -165,6 +180,21 @@ function createFixture() {
     },
   };
 }
+
+test("the filter sits above the project list, outside titlebar actions", () => {
+  const fixture = createFixture();
+  const cleanup = startWebSidebarProjectFilter(fixture.env);
+  const filter = fixture.document.querySelector("#paseo-sidebar-project-filter");
+  const status = fixture.document.querySelector("#paseo-sidebar-project-filter-status");
+
+  assert.equal(filter.parentElement, fixture.navigation);
+  assert.equal(fixture.navigation.children[0], filter);
+  assert.equal(fixture.navigation.children[1], status);
+  assert.equal(fixture.navigation.children[2], fixture.viewport);
+  assert.equal(fixture.titleBarActions.children.length, 1);
+
+  cleanup();
+});
 
 test("cleanup cancels queued work and restores the exact display value", () => {
   const fixture = createFixture();
@@ -208,7 +238,7 @@ test("unrelated body mutations do not schedule a sidebar rescan", () => {
   cleanup();
 });
 
-test("the filter remounts once when Paseo replaces the sidebar", () => {
+test("body mutations without a project list do not keep scheduling rescans", () => {
   const fixture = createFixture();
   const cleanup = startWebSidebarProjectFilter(fixture.env);
   const bodyObserver = fixture.observers.find(
@@ -216,23 +246,59 @@ test("the filter remounts once when Paseo replaces the sidebar", () => {
   );
 
   fixture.navigation.remove();
-  const replacement = fixture.document.createElement("nav");
-  const newWorkspaceRow = fixture.document.createElement("div");
-  const newWorkspace = fixture.document.createElement("button");
-  newWorkspace.setAttribute("data-testid", "sidebar-global-new-workspace");
-  newWorkspaceRow.appendChild(newWorkspace);
-  replacement.appendChild(newWorkspaceRow);
-  fixture.document.body.appendChild(replacement);
+  bodyObserver.trigger();
+  fixture.flushFrames();
+  assert.equal(fixture.document.querySelector("#paseo-sidebar-project-filter"), null);
+
+  bodyObserver.trigger();
+  assert.equal(fixture.frames.size, 0);
+
+  cleanup();
+});
+
+test("the filter remounts once when Paseo replaces the sidebar", () => {
+  const fixture = createFixture();
+  const cleanup = startWebSidebarProjectFilter(fixture.env);
+  const bodyObserver = fixture.observers.find(
+    (observer) => observer.target === fixture.document.body,
+  );
+  const input = fixture.document.querySelector("#paseo-sidebar-project-filter").children[0];
+
+  input.value = "bill";
+  input.oninput();
+  assert.equal(fixture.project.style.display, "none");
+
+  fixture.navigation.remove();
+  const replacement = createProjectList(fixture.document, "Billing");
+  fixture.document.body.appendChild(replacement.navigation);
 
   bodyObserver.trigger();
   fixture.flushFrames();
 
   const filter = fixture.document.querySelector("#paseo-sidebar-project-filter");
-  assert.equal(filter.parentElement, replacement);
+  assert.equal(filter.parentElement, replacement.navigation);
+  assert.equal(filter.children[0].value, "bill");
+  assert.equal(replacement.project.style.display, "flex");
   assert.equal(
     fixture.document.querySelectorAll("#paseo-sidebar-project-filter").length,
     1,
   );
+
+  const unrelatedProject = fixture.document.createElement("section");
+  unrelatedProject.setAttribute("role", "group");
+  unrelatedProject.setAttribute("aria-label", "Hardware");
+  unrelatedProject.style.display = "grid";
+  const unrelatedRow = fixture.document.createElement("button");
+  unrelatedRow.setAttribute("data-testid", "sidebar-project-row-/repos/hardware");
+  unrelatedProject.appendChild(unrelatedRow);
+  replacement.projectListScroll.children[0].appendChild(unrelatedProject);
+
+  const sidebarObserver = fixture.observers.find(
+    (observer) => observer.target === replacement.navigation,
+  );
+  sidebarObserver.trigger();
+  fixture.flushFrames();
+  assert.equal(unrelatedProject.style.display, "none");
 
   cleanup();
 });

@@ -62,6 +62,7 @@ declare function getComputedStyle(element: ElementLike): { backgroundColor: stri
 
 const CONTAINER_ID = "paseo-sidebar-project-filter";
 const STATUS_ID = "paseo-sidebar-project-filter-status";
+const PROJECT_LIST_SCROLL_ID = "sidebar-project-workspace-list-scroll";
 const PROJECT_ROW_PREFIX = "sidebar-project-row-";
 
 function browserEnvironment(): WebEnvironment {
@@ -130,7 +131,7 @@ export function startWebSidebarProjectFilter(
   let query = "";
   let frame: number | null = null;
   let disposed = false;
-  let navigation: ElementLike | null = null;
+  let listContainer: ElementLike | null = null;
   let input: InputLike | null = null;
   let clearButton: ButtonLike | null = null;
   let status: ElementLike | null = null;
@@ -174,18 +175,37 @@ export function startWebSidebarProjectFilter(
 
   const mount = () => {
     if (disposed) return;
-    const existing = doc.querySelector(`#${CONTAINER_ID}`);
-    if (existing) return;
-
-    const newWorkspace = doc.querySelector('[data-testid="sidebar-global-new-workspace"]');
-    const nextNavigation = newWorkspace?.parentElement?.parentElement;
-    const newWorkspaceRow = newWorkspace?.parentElement;
-    if (!nextNavigation || !newWorkspaceRow) return;
-
-    if (navigation !== nextNavigation) {
+    const projectListScroll = doc.querySelector(
+      `[data-testid="${PROJECT_LIST_SCROLL_ID}"]`,
+    );
+    const viewport = projectListScroll?.parentElement;
+    const nextListContainer = viewport?.parentElement;
+    if (!projectListScroll || !nextListContainer || !viewport) {
+      doc.querySelector(`#${CONTAINER_ID}`)?.remove();
+      doc.querySelector(`#${STATUS_ID}`)?.remove();
       sidebarObserver.disconnect();
-      navigation = nextNavigation;
-      sidebarObserver.observe(navigation, { childList: true, subtree: true });
+      listContainer = null;
+      input = null;
+      clearButton = null;
+      status = null;
+      restore();
+      return;
+    }
+
+    if (listContainer !== nextListContainer) {
+      sidebarObserver.disconnect();
+      listContainer = nextListContainer;
+      sidebarObserver.observe(listContainer, { childList: true, subtree: true });
+    }
+
+    const existing = doc.querySelector(`#${CONTAINER_ID}`);
+    if (existing) {
+      if (existing.parentElement === nextListContainer) return;
+      existing.remove();
+      doc.querySelector(`#${STATUS_ID}`)?.remove();
+      input = null;
+      clearButton = null;
+      status = null;
     }
 
     const container = doc.createElement("div");
@@ -277,8 +297,8 @@ export function startWebSidebarProjectFilter(
 
     container.appendChild(input);
     container.appendChild(clearButton);
-    navigation.insertBefore(container, newWorkspaceRow);
-    navigation.insertBefore(status, newWorkspaceRow);
+    nextListContainer.insertBefore(container, viewport);
+    nextListContainer.insertBefore(status, viewport);
   };
 
   const schedule = () => {
@@ -292,7 +312,17 @@ export function startWebSidebarProjectFilter(
   };
 
   const bodyObserver = env.createObserver(() => {
-    if (!navigation?.isConnected) schedule();
+    const projectListScroll = doc.querySelector(
+      `[data-testid="${PROJECT_LIST_SCROLL_ID}"]`,
+    );
+    if (!projectListScroll) {
+      if (listContainer !== null) schedule();
+      return;
+    }
+
+    if (listContainer !== projectListScroll.parentElement?.parentElement) {
+      schedule();
+    }
   });
   bodyObserver.observe(doc.body, { childList: true, subtree: true });
   mount();
@@ -307,7 +337,7 @@ export function startWebSidebarProjectFilter(
     restore();
     doc.querySelector(`#${CONTAINER_ID}`)?.remove();
     doc.querySelector(`#${STATUS_ID}`)?.remove();
-    navigation = null;
+    listContainer = null;
     input = null;
     clearButton = null;
     status = null;
